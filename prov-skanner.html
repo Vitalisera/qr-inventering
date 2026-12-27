@@ -42,10 +42,32 @@
   li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 10px; margin:6px 0; overflow-wrap:anywhere; }
   li b { font-size:1.05rem; }
   #summary { white-space:pre-line; }
+  [hidden] { display:none !important; }
+  .big { min-height:58px; font-size:1.15rem; font-weight:700; }
+  button.big { display:block; width:100%; margin:8px 0; background:var(--accent); color:var(--bg); }
+  #gHead { font-size:1.45rem; font-weight:700; line-height:1.25; margin:4px 0; }
+  #gText { margin:4px 0 8px; }
+  #gLux { font-weight:600; font-variant-numeric:tabular-nums; }
+  #gWarn { border-color:var(--err); color:var(--err); font-weight:600; }
+  #cameraBox.miss #scanBox { border-color:#ff5a5a; box-shadow:0 0 0 9999px rgba(130,0,0,.55); }
+  #gSentence { font-size:1.1rem; font-weight:700; }
+  table { width:100%; border-collapse:collapse; font-size:.82rem; font-variant-numeric:tabular-nums; }
+  th, td { border-bottom:1px solid var(--line); padding:5px 3px; text-align:right; vertical-align:top; }
+  th:first-child, td:first-child { text-align:left; }
+  textarea { width:100%; height:180px; font:12px/1.3 ui-monospace, Menlo, monospace; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:10px; }
 </style>
 </head>
 <body>
 <main>
+  <button id="gBegin" type="button" class="big">Starta guidat prov</button>
+  <div id="gResume" class="box" hidden><p id="gResumeText"></p><div class="row"><button id="gResumeBtn" type="button">Fortsätt provet</button><button id="gDiscardBtn" type="button">Släng det</button></div></div>
+  <div id="gTop" hidden>
+    <div class="muted" id="gProgress"></div>
+    <div id="gHead" aria-live="polite"></div>
+    <div id="gText"></div>
+  </div>
+
+  <div id="freeTop">
   <h1>Skannerprov: två läsare</h1>
   <p class="muted">Provsida. Inget sparas i inventeringen och inget skickas någonstans.</p>
 
@@ -54,14 +76,36 @@
     <button id="modeB" type="button" aria-pressed="false">B. Ny läsare</button>
   </div>
   <div class="box" id="engine">Motor: @zxing/library 0.20.0 (samma som appen)</div>
+  </div>
 
   <div id="cameraBox"><div id="videoHost"></div><div id="overlay"><div id="scanBox"></div></div></div>
+  <div id="gPanel" hidden>
+    <div class="box" id="gLux" hidden></div>
+    <div class="box" id="gWarn" hidden role="alert"></div>
+    <label class="muted" id="gLensLabel" for="gLens" hidden>Kamera (lins), väljs en gång för hela provet</label>
+    <select id="gLens" hidden></select>
+    <div class="box muted" id="gNote" hidden></div>
+    <button id="gMain" type="button" class="big"></button>
+    <div class="row"><button id="gRedo" type="button" hidden></button><button id="gAbort" type="button">Avbryt</button></div>
+  </div>
+
+  <div id="gResults" hidden>
+    <h1>Resultat</h1>
+    <p id="gSentence"></p>
+    <div id="gTables"></div>
+    <div class="row"><button id="gRedoLast" type="button">Gör om sista försöket</button></div>
+    <button id="gCopy" type="button" class="big">Kopiera resultatet</button>
+    <textarea id="gRaw" readonly hidden></textarea>
+    <div class="row"><button id="gAgain" type="button">Gör ett nytt prov</button><button id="gExit" type="button">Till det fria läget</button></div>
+  </div>
+  <div class="box" id="error" role="alert"></div>
+
+  <div id="free">
   <div class="row">
     <button id="startBtn" type="button">Starta kameran</button>
     <button id="restartBtn" type="button" disabled>Ny mätning</button>
   </div>
   <div class="box muted" id="camInfo">Kameran är avstängd.</div>
-  <div class="box" id="error" role="alert"></div>
   <div class="box" id="last" aria-live="polite">Ingen läsning än.</div>
 
   <label class="muted" for="lens">Kamera (lins)</label>
@@ -72,6 +116,7 @@
     <label class="opt"><input type="checkbox" id="optRes" checked>Hög upplösning (1920×1080)</label>
     <label class="opt"><input type="checkbox" id="optFocus" checked><span>Kontinuerlig fokus <span class="muted" id="focusState"></span></span></label>
     <label class="opt"><input type="checkbox" id="optFull" checked>Läs av i hela bilden (av = bara i rutan)</label>
+    <label class="opt"><input type="checkbox" id="optAutoLamp"><span>Tänd lampan automatiskt i svagt ljus <span class="muted" id="autoState"></span></span></label>
     <label class="muted" for="zoom">Zoom <span id="zoomState">(starta kameran för att se om den finns)</span></label>
     <input type="range" id="zoom" disabled>
     <div class="row"><button id="torchBtn" type="button" aria-pressed="false" disabled>Lampa</button></div>
@@ -88,6 +133,7 @@
     <button id="clearBtn" type="button">Töm loggen</button>
   </div>
   <ol id="log"></ol>
+  </div>
 </main>
 
 <script>
@@ -95,6 +141,12 @@
 const WASM_VERSION = '3.1.9';
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/zxing-wasm@' + WASM_VERSION + '/dist/';
 const $ = id => document.getElementById(id);
+
+/* ===== Autolampan, justera här ===== */
+const LAMP_LUX = 80;        // tänd när bildens medelluminans (0–255) ligger under detta
+const LAMP_WAIT_MS = 500;   // ... så här länge utan att någon kod lästs
+const LAMP_REARM_MS = 3000; // fria läget: så länge efter senaste läsningen hålls lampan släckt
+const NO_TORCH = 'Safari släpper inte fram lampan till webbsidor på den här telefonen';
 
 let mode = 'A';
 let session = null;      // pågående kamerakörning
@@ -139,11 +191,13 @@ function passesTwice(code) {
 }
 
 /* ===== En läsning ===== */
-function onRead(s, text, fmt) {
+function onRead(s, text, fmt, frameAt) {
+  if (s.guided) { guidedRead(s, text, fmt, frameAt); return; }
   if (s !== session || !s.t0) return;
   const code = String(text || '').trim();
   const type = formatName(fmt);
   if (!code || !checksumOk(code, type)) return;
+  if (s.lamp) s.lamp.hit();
   const now = performance.now();
   const prev = seen.get(code);
   if (prev !== undefined && now - prev < 2000) { seen.set(code, now); return; }
@@ -193,6 +247,73 @@ function renderLog() {
     if (next.length) parts.push(m + ', nästa kod (från förra läsningen, handrörelsen inräknad): ' + median(next));
   }
   $('summary').textContent = parts.join('\n') || 'Inga läsningar.';
+}
+
+/* ===== Ljus: medelluminans i en nedskalad bildruta ===== */
+function luminance(video) {
+  if (!video || !video.videoWidth) return null;
+  const c = document.createElement('canvas'); c.width = 64; c.height = 48;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(video, 0, 0, 64, 48);
+  const d = x.getImageData(0, 0, 64, 48).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  return Math.round(sum / (64 * 48));
+}
+
+/* ===== Lampa ===== */
+// applyConstraints ersätter tidigare krav, så upplösning m.m. skickas med igen.
+// getSettings().torch används inte som kvitto: den visar fel värde i iOS 18.0–18.3 (WebKit 280970).
+async function setTorch(track, on, extra) {
+  const set = Object.assign({}, extra, { torch: on });
+  const base = track.getConstraints ? track.getConstraints() : {};
+  try { await track.applyConstraints(Object.assign({}, base, { advanced: [set] })); return true; }
+  catch (e) {
+    try { await track.applyConstraints({ advanced: [set] }); return true; }
+    catch (e2) { return false; }
+  }
+}
+/* Tänder när det är mörkt och inget lästs. Släcks aldrig av ljusmätningen (lampan höjer själv värdet),
+   bara vid läsning (hit) eller när körningen är slut (stop). */
+function autoLamp(track, video, extra, onChange) {
+  const t0 = performance.now();
+  const info = { lit: false, litAt: null, failed: false, stableMs: null, luxLit: null };
+  let on = false, busy = false, stopped = false, darkSince = null, quietUntil = 0, onAt = 0, last = null, calm = 0;
+  async function set(want) {
+    busy = true;
+    const ok = await setTorch(track, want, extra);
+    busy = false;
+    if (stopped) return;
+    if (!ok) { info.failed = true; return; }
+    on = want;
+    if (want) { onAt = performance.now(); info.lit = true; if (info.litAt === null) info.litAt = Math.round(onAt - t0); last = null; calm = 0; }
+    if (onChange) onChange(on);
+    if (on && performance.now() < quietUntil) set(false);   // läsningen kom medan lampan tändes
+  }
+  function tick() {
+    if (busy || info.failed) return;
+    const now = performance.now(), v = luminance(video);
+    if (v === null) return;
+    if (on) {
+      info.luxLit = v;
+      // Exponeringen räknas som omställd när värdet rört sig högst 3 steg tre mätningar i rad.
+      calm = last !== null && Math.abs(v - last) <= 3 ? calm + 1 : 0;
+      last = v;
+      if (calm >= 3 && info.stableMs === null) info.stableMs = Math.round(now - onAt);
+      return;
+    }
+    if (v >= LAMP_LUX || now < quietUntil) { darkSince = null; return; }
+    if (darkSince === null) darkSince = now;
+    if (now - darkSince >= LAMP_WAIT_MS) { darkSince = null; set(true); }
+  }
+  const timer = setInterval(tick, 100);
+  tick();
+  return {
+    info,
+    isOn: () => on,
+    hit() { quietUntil = performance.now() + LAMP_REARM_MS; darkSince = null; if (on && !busy) set(false); },
+    stop(turnOff) { stopped = true; clearInterval(timer); if (turnOff && (on || busy)) setTorch(track, false, extra); on = false; }
+  };
 }
 
 /* ===== Geometri: rutan i videons pixlar (object-fit: cover) ===== */
@@ -271,19 +392,29 @@ async function startA(s) {
   s.reader = new ZXing.BrowserMultiFormatReader(undefined);
   const cams = await s.reader.listVideoInputDevices();
   if (s !== session) return;
-  const cam = pickedCamera() || lastCamera || pickBackCameras(cams)[0] || cams[0];
+  const cam = s.guided ? { deviceId: s.deviceId } : pickedCamera() || lastCamera || pickBackCameras(cams)[0] || cams[0];
   if (!cam) throw new Error('Ingen kamera hittades.');
-  if (!pickedCamera()) lastCamera = cam;
+  if (!s.guided && !pickedCamera()) lastCamera = cam;
   // Samma kamerakrav som decodeFromVideoDevice; strömmen hämtas här så att den alltid går att stänga.
   const stream = await navigator.mediaDevices.getUserMedia({ video: cam.deviceId ? { deviceId: { exact: cam.deviceId } } : { facingMode: 'environment' } });
   if (s !== session) { stream.getTracks().forEach(t => t.stop()); return; }
   s.stream = stream;
-  await s.reader.decodeFromStream(stream, s.video, res => {
+  const onResult = res => {
     if (!res || !res.resultPoints || !insideBox(s.video, res.resultPoints)) return;
     onRead(s, res.text, res.getBarcodeFormat());
-  });
-  if (s !== session) { release(s); return; }
-  startCropDecode(s);
+  };
+  if (s.guided) {
+    // Bilden visas direkt men avläses först vid Start: biblioteket pausar 500 ms efter en träff,
+    // och en sådan paus mitt i mätningen skulle gå emot A.
+    s.video.srcObject = stream;
+    await s.video.play();
+    if (s !== session) { release(s); return; }
+    s.go = () => { s.reader.decodeContinuously(s.video, onResult); startCropDecode(s); };
+  } else {
+    await s.reader.decodeFromStream(stream, s.video, onResult);
+    if (s !== session) { release(s); return; }
+    startCropDecode(s);
+  }
   setTimeout(() => {
     const track = s === session && s.stream && s.stream.getVideoTracks()[0];
     if (track && track.applyConstraints) track.applyConstraints({ advanced: [{ pointsOfInterest: [{ x: 0.5, y: 0.5 }], focusMode: 'continuous' }] }).catch(() => {});
@@ -340,7 +471,7 @@ async function wasmEngine(why) {
     name: 'zxing-wasm ' + WASM_VERSION, why,
     detect: async canvas => {
       const image = ctxOf(canvas).getImageData(0, 0, canvas.width, canvas.height);
-      const found = await ZXingWASM.readBarcodes(image, { tryHarder: true, tryRotate: true, tryDownscale: true, maxNumberOfSymbols: 1 });
+      const found = await ZXingWASM.readBarcodes(image, { tryHarder: true, tryRotate: true, tryDownscale: true, textMode: 'Plain', maxNumberOfSymbols: 1 });
       return found.filter(r => r.isValid).map(r => ({ text: r.text, format: r.format }));
     }
   };
@@ -362,12 +493,12 @@ async function startB(s) {
   const engine = await getEngineB();
   if (s !== session) return;
   s.engine = engine.name;
-  showEngine();
+  if (!s.guided) showEngine();
   const video = { };
-  const picked = pickedCamera();
+  const picked = s.guided ? (s.deviceId ? { deviceId: s.deviceId } : null) : pickedCamera();
   if (picked) video.deviceId = { exact: picked.deviceId };
   else video.facingMode = { ideal: 'environment' };
-  const hires = $('optRes').checked;
+  const hires = s.guided ? s.cfg.hires : $('optRes').checked;
   if (hires) { video.width = { ideal: 1920 }; video.height = { ideal: 1080 }; }
   const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
   if (s !== session) { stream.getTracks().forEach(t => t.stop()); return; }
@@ -376,37 +507,40 @@ async function startB(s) {
   await s.video.play();
   if (s !== session) return;
   const track = stream.getVideoTracks()[0];
-  setupTrim(s, track);
+  if (!s.guided) setupTrim(s, track);
   s.trim = () => [hires ? 'hög upplösning begärd' : 'standardupplösning', s.focus ? 'kontinuerlig fokus' : '',
     s.zoom ? 'zoom ' + s.zoom : '', s.torch ? 'lampa' : '', $('optFull').checked ? 'hela bilden' : 'bara rutan'].filter(Boolean).join(', ');
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   let fails = 0;
-  (async function tick() {
+  async function tick() {
     if (s !== session) return;
     const v = s.video;
     if (v.videoWidth && v.videoHeight) {
       try {
-        const a = $('optFull').checked ? { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight } : boxInVideo(v);
+        const full = s.guided ? s.cfg.full : $('optFull').checked;
+        const frameAt = performance.now();
+        const a = full ? { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight } : boxInVideo(v);
         const w = Math.round(a.w), h = Math.round(a.h);
         if (canvas.width !== w) canvas.width = w;
         if (canvas.height !== h) canvas.height = h;
         ctx.drawImage(v, a.x, a.y, a.w, a.h, 0, 0, w, h);
         const found = await engine.detect(canvas);
         fails = 0;
-        for (const r of found.slice(0, 1)) onRead(s, r.text, r.format);
+        for (const r of found.slice(0, 1)) onRead(s, r.text, r.format, frameAt);
       } catch (e) {
         if (++fails === 5 && s === session) showError('Läsaren ger fel: ' + e.message);
       }
     }
     setTimeout(tick, 30);
-  })();
+  }
+  if (s.guided) s.go = tick; else tick();
 }
 
 function setupTrim(s, track) {
   const caps = track.getCapabilities ? track.getCapabilities() : {};
-  const apply = set => track.applyConstraints({ advanced: [set] }).then(() => true, e => { showError('Kameran tog inte emot inställningen: ' + e.message); return false; });
+  const apply = set => track.applyConstraints(Object.assign({}, track.getConstraints ? track.getConstraints() : {}, { advanced: [set] })).then(() => true, e => { showError('Kameran tog inte emot inställningen: ' + e.message); return false; });
 
   const canFocus = !!(caps.focusMode && caps.focusMode.includes('continuous'));
   $('focusState').textContent = canFocus ? '' : '(kameran erbjuder inte valet)';
@@ -438,6 +572,17 @@ function setupTrim(s, track) {
       torch.setAttribute('aria-pressed', String(!!s.torch));
     };
   } else torch.textContent = 'Lampa (finns inte på den här kameran)';
+
+  const auto = $('optAutoLamp');
+  auto.disabled = !caps.torch;
+  $('autoState').textContent = caps.torch ? '' : '(' + NO_TORCH + ')';
+  const paint = on => { s.torch = on; torch.textContent = 'Lampa: ' + (on ? 'på' : 'av'); torch.setAttribute('aria-pressed', String(on)); };
+  const arm = () => {
+    if (s.lamp) { const was = s.lamp.isOn(); s.lamp.stop(true); s.lamp = null; if (was) paint(false); }
+    if (auto.checked && caps.torch) s.lamp = autoLamp(track, s.video, canFocus && $('optFocus').checked ? { focusMode: 'continuous' } : {}, paint);
+  };
+  auto.onchange = arm;
+  arm();
 }
 
 /* ===== Start och stopp ===== */
@@ -456,6 +601,7 @@ async function fillLenses() {
   } catch (e) { /* listan är bara ett tillval */ }
 }
 function release(s) {
+  if (s.lamp) { s.lamp.stop(false); s.lamp = null; }
   try { if (s.reader) s.reader.reset(); } catch (e) {}
   const stream = s.stream || (s.video && s.video.srcObject);
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -548,7 +694,451 @@ $('copyBtn').onclick = async () => {
   setTimeout(() => { b.textContent = 'Kopiera loggen'; }, 1500);
 };
 // Stäng kameran när sidan göms, så att den inte står på i bakgrunden.
-document.addEventListener('visibilitychange', () => { if (document.hidden && session) stop(); });
+document.addEventListener('visibilitychange', () => {
+  if (guidedActive()) guidedVisibility();
+  else if (document.hidden && session) stop();
+});
+</script>
+
+<script>
+'use strict';
+/* ===== Guidat prov =====
+   Samma läsare och kamerastart som det fria läget (startA/startB). Allt sparas bara i sessionStorage. */
+const G_KEY = 'provSkanner.guidat.v2';
+const LABELS = 4, LIMIT_MS = 8000, SETTLE_MS = 1200, DARK_RATIO = 0.6;
+const CFG = {
+  A:     { name: 'A (dagens)',  mode: 'A' },
+  Bbas:  { name: 'B-bas',       mode: 'B', hires: false, full: false, focus: false },
+  Btrim: { name: 'B-trim',      mode: 'B', hires: true,  full: true,  focus: true },
+  Bauto: { name: 'B-autolampa', mode: 'B', hires: true,  full: true,  focus: true, auto: true }
+};
+const ROUNDS = ['Bra ljus', 'Dåligt ljus'];
+let G = null;       // sparat tillstånd
+let run = null;     // { s, ready, t0, timer, lux }
+let screen = '';    // 'prep' | 'round' | 'try' | 'result'
+let luxTimer = 0;
+let pause = 0;      // väntan mellan två försök
+let token = 0;      // gör gamla asynkrona kamerastarter ogiltiga
+
+function guidedActive() { return screen !== '' && screen !== 'result'; }
+function save() { try { sessionStorage.setItem(G_KEY, JSON.stringify(G)); } catch (e) { showError('Kunde inte spara provet: ladda inte om sidan. (' + e.message + ')'); } }
+function load() { try { return JSON.parse(sessionStorage.getItem(G_KEY)); } catch (e) { return null; } }
+function forget() { try { sessionStorage.removeItem(G_KEY); } catch (e) {} }
+
+/* Ordningen roteras per etikett; omgång 2 börjar ett steg längre fram. */
+function plan() {
+  const list = [];
+  for (let round = 0; round < 2; round++) {
+    const cfgs = ['A', 'Bbas', 'Btrim'];
+    if (round === 1 && G.torch) cfgs.push('Bauto');
+    for (let label = 0; label < LABELS; label++) {
+      const shift = (label + round) % cfgs.length;
+      cfgs.slice(shift).concat(cfgs.slice(0, shift)).forEach(cfg => list.push({ round, label: label + 1, cfg }));
+    }
+  }
+  return list;
+}
+
+/* ===== Kamera för provet ===== */
+function dropCamera() {
+  token++;
+  if (run) { clearTimeout(run.timer); if (run.lamp) run.lamp.stop(false); }
+  run = null;
+  clearInterval(luxTimer);
+  clearTimeout(pause);
+  stop();
+}
+function makeSession(cfg) {
+  $('videoHost').replaceWith(Object.assign(document.createElement('div'), { id: 'videoHost' }));
+  $('videoHost').style.height = '100%';
+  const video = document.createElement('video');
+  video.autoplay = true; video.muted = true; video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  $('videoHost').append(video);
+  return { guided: true, cfg, mode: cfg.mode, deviceId: G.lensId, video, stream: null, reader: null, engine: '', trim: () => '', t0: 0, last: 0, hits: 0, label: '', origin: '' };
+}
+async function openCamera(cfg) {
+  dropCamera();
+  const mine = token;
+  const s = session = makeSession(cfg);
+  try {
+    if (cfg.plain) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: s.deviceId ? { deviceId: { exact: s.deviceId } } : { facingMode: 'environment' } });
+      if (mine !== token) { stream.getTracks().forEach(t => t.stop()); return null; }
+      s.stream = stream; s.video.srcObject = stream;
+      await s.video.play();
+    } else await (cfg.mode === 'A' ? startA(s) : startB(s));
+    for (let i = 0; i < 100 && mine === token && !s.video.videoWidth; i++) await new Promise(r => setTimeout(r, 50));
+  } catch (e) {
+    // Ett byte under uppstarten (t.ex. "Gör om") avbryter den gamla kamerans play(); det är inget fel.
+    if (mine !== token) return null;
+    throw e;
+  }
+  if (mine !== token) return null;
+  if (!s.video.videoWidth) throw new Error('Kameran ger ingen bild.');
+  return s;
+}
+const trackOf = s => s.stream && s.stream.getVideoTracks()[0];
+function cameraFailed(e) {
+  dropCamera();
+  showError(/^(NotAllowed|Security|NotFound|Overconstrained|NotReadable)Error$/.test(e && e.name) ? cameraError(e) : (e.message || String(e)));
+  button('Försök igen', () => { showError(''); if (screen === 'prep') prepOpen(); else if (screen === 'round') showRound(); else showTry(); });
+}
+
+/* ===== Skärmar ===== */
+function view(name) {
+  screen = name;
+  const g = name !== '';
+  $('gBegin').hidden = g;
+  $('gResume').hidden = true;
+  $('freeTop').hidden = g;
+  $('free').hidden = g;
+  $('gTop').hidden = !g || name === 'result';
+  $('gPanel').hidden = !g || name === 'result';
+  $('cameraBox').hidden = name === 'result';
+  $('gResults').hidden = name !== 'result';
+  $('cameraBox').classList.remove('miss');
+  $('cameraBox').classList.toggle('full', !g && mode === 'B' && $('optFull').checked);
+  for (const id of ['gLux', 'gWarn', 'gLensLabel', 'gLens', 'gNote', 'gRedo']) $(id).hidden = true;
+  window.scrollTo(0, 0);
+}
+function texts(progress, head, text) { $('gProgress').textContent = progress; $('gHead').textContent = head; $('gText').textContent = text; }
+function button(label, fn, disabled) { const b = $('gMain'); b.textContent = label; b.onclick = fn; b.disabled = !!disabled; }
+function note(text) { $('gNote').textContent = text; $('gNote').hidden = !text; }
+
+function begin() {
+  dropCamera();
+  forget();
+  showError('');
+  G = { started: new Date().toISOString(), lensId: '', lensLabel: '', locked: false, torch: false, caps: null, engine: '', roundLux: [null, null], attempts: [], settings: {}, aborted: false };
+  view('prep');
+  texts('Förberedelse', 'Lägg fram 4 etiketter', 'Ta 4 etiketter du brukar skanna, gärna en liten. Numrera dem 1–4 i tanken och håll samma ordning hela provet. Lägg dem en bit ifrån varandra, så att bara en syns i taget.');
+  button('Öppna kameran', prepOpen);
+}
+
+async function prepOpen() {
+  showError('');
+  view('prep');
+  button('Startar kameran…', null, true);
+  const mine = ++token;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Webbläsaren ger ingen kameraåtkomst. Öppna sidan i Safari via https.');
+    // Först tillstånd, sedan går linserna att lista med namn.
+    const first = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const firstId = first.getVideoTracks()[0].getSettings().deviceId || '';
+    first.getTracks().forEach(t => t.stop());
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+    if (mine !== token || screen !== 'prep') return;
+    const keep = cams.find(c => c.deviceId === G.lensId) || cams.find(c => G.lensLabel && c.label === G.lensLabel);
+    const chosen = keep || pickBackCameras(cams)[0];
+    const sel = $('gLens');
+    sel.length = 0;
+    cams.forEach((c, i) => sel.add(new Option(c.label || 'Kamera ' + (i + 1), c.deviceId)));
+    G.lensId = chosen ? chosen.deviceId : firstId;
+    sel.value = G.lensId;
+    sel.onchange = () => { G.lensId = sel.value; prepCamera(); };
+    await prepCamera();
+  } catch (e) { if (mine === token) cameraFailed(e); }
+}
+async function prepCamera() {
+  showError('');
+  button('Startar kameran…', null, true);
+  try {
+    const s = await openCamera({ plain: true, mode: 'B' });
+    if (!s) return;
+    const mine = token;
+    const track = trackOf(s);
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    G.lensLabel = track.label || '';
+    if (!G.locked) G.torch = !!caps.torch;   // antalet försök får inte ändras mitt i provet
+    G.caps = { torch: caps.torch === undefined ? 'saknas' : caps.torch, zoom: caps.zoom || 'saknas', focusMode: caps.focusMode || 'saknas' };
+    $('gLensLabel').hidden = false; $('gLens').hidden = false;
+    $('gLens').disabled = G.locked && $('gLens').value === G.lensId;
+    note('Laddar den nya läsaren…');
+    const engine = await getEngineB();
+    await engine.detect(probeCanvas());   // uppvärmning
+    if (mine !== token) return;
+    G.engine = engine.name + (engine.why ? ' (' + engine.why + ')' : '');
+    note(G.torch ? 'Lampan stöds: autolampan provas i dåligt ljus. Den tänds själv. 28 försök.' : NO_TORCH + ' (eller med den valda linsen). Autolampan hoppas över. 24 försök.');
+    button(G.locked ? 'Fortsätt provet' : 'Lås linsen och börja', () => { G.locked = true; save(); next(); });
+  } catch (e) { cameraFailed(e); }
+}
+
+/* Visar rätt skärm utifrån hur många försök som är gjorda. */
+function next() {
+  const p = plan(), i = G.attempts.length;
+  if (i >= p.length) { showResults(); return; }
+  if (G.roundLux[p[i].round] === null) showRound(); else showTry();
+}
+
+function redoPrevious() {
+  const b = $('gRedo');
+  b.hidden = false;
+  b.textContent = 'Gör om förra försöket';
+  b.onclick = () => { G.attempts.pop(); save(); next(); };
+}
+async function showRound() {
+  const round = plan()[G.attempts.length].round;
+  view('round');
+  showError('');
+  texts('Omgång ' + (round + 1) + ' av 2', ROUNDS[round].toUpperCase(),
+    round === 0 ? 'Tänd lampan i rummet eller stå vid ett fönster. Rikta kameran mot etiketterna där de ligger.'
+                : 'Släck, dra för, eller gå till det mörkaste stället där du brukar inventera. Rikta kameran mot etiketterna på samma sätt som förut.');
+  if (G.attempts.length) { redoPrevious(); $('gRedo').textContent = 'Gör om förra (tänd ljuset igen först)'; }
+  button('Mäter ljuset…', null, true);
+  try {
+    const s = await openCamera({ plain: true, mode: 'B' });
+    if (!s) return;
+    $('gLux').hidden = false;
+    const opened = performance.now();
+    const tick = () => {
+      const v = luminance(s.video);
+      if (v === null) return;
+      const ref = G.roundLux[0];
+      $('gLux').textContent = 'Ljus i bilden just nu: ' + v + ' (0–255)' + (round === 1 ? ', i omgång 1: ' + ref : '');
+      const tooBright = round === 1 && ref !== null && v >= ref * DARK_RATIO;
+      $('gWarn').hidden = !tooBright;
+      $('gWarn').textContent = tooBright ? 'Det är inte märkbart mörkare än i omgång 1. Gå till ett mörkare ställe, eller fortsätt ändå. (Kameran ljusar själv upp bilden, så värdet sjunker mindre än rummets ljus.)' : '';
+      if (performance.now() - opened >= SETTLE_MS) button(tooBright ? 'Fortsätt ändå' : 'Fortsätt', () => { G.roundLux[round] = luminance(s.video); save(); showTry(); });
+    };
+    luxTimer = setInterval(tick, 250);
+  } catch (e) { cameraFailed(e); }
+}
+
+async function showTry() {
+  const p = plan(), i = G.attempts.length, t = p[i];
+  if (!t) { showResults(); return; }
+  view('try');
+  showError('');
+  texts('Försök ' + (i + 1) + ' av ' + p.length + ' · ' + ROUNDS[t.round].toLowerCase(),
+    'Etikett ' + t.label + ' av ' + LABELS, 'Håll telefonen ca 15 cm ifrån · tryck Start');
+  if (i > 0) redoPrevious();
+  button('Kameran gör sig klar…', null, true);
+  const cfg = CFG[t.cfg];
+  try {
+    const s = await openCamera(cfg);
+    if (!s) return;
+    const mine = token;
+    const track = trackOf(s);
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    let focus = '';
+    if (cfg.focus) {
+      if (caps.focusMode && caps.focusMode.includes('continuous')) {
+        focus = await track.applyConstraints(Object.assign({}, track.getConstraints ? track.getConstraints() : {}, { advanced: [{ focusMode: 'continuous' }] })).then(() => 'kontinuerlig fokus', () => 'kontinuerlig fokus nekades');
+      } else focus = 'kontinuerlig fokus finns inte';
+    }
+    await new Promise(r => setTimeout(r, SETTLE_MS));
+    if (mine !== token) return;
+    const set = Object.assign({}, track.getSettings());
+    delete set.deviceId; delete set.groupId;
+    G.settings[t.cfg] = set;
+    run = { s, t, t0: 0, timer: 0, lux: null, extra: focus, lamp: null, track };
+    button('Start', startTry);
+  } catch (e) { cameraFailed(e); }
+}
+function startTry() {
+  const r = run;
+  if (!r || r.t0) return;
+  r.lux = luminance(r.s.video);
+  r.t0 = performance.now();
+  r.timer = setTimeout(() => finish(null), LIMIT_MS);
+  if (CFG[r.t.cfg].auto) r.lamp = autoLamp(r.track, r.s.video, r.extra === 'kontinuerlig fokus' ? { focusMode: 'continuous' } : {},
+    on => { if (on && run === r) $('gText').textContent = 'Lampan tänd. Håll kvar ca 15 cm ifrån.'; });
+  texts($('gProgress').textContent, $('gHead').textContent, 'Läser… håll kvar ca 15 cm ifrån.');
+  button('Läser…', null, true);
+  $('gRedo').hidden = false;
+  $('gRedo').textContent = 'Gör om det här försöket';
+  $('gRedo').onclick = () => { G.retries = (G.retries || 0) + 1; save(); showTry(); };
+  r.s.go();   // sist: A:s första avläsning sker direkt och kan avsluta försöket
+}
+function guidedRead(s, text, fmt, frameAt) {
+  const r = run;
+  if (!r || r.s !== s || s !== session || !r.t0) return;
+  const code = String(text || '').trim();
+  const type = formatName(fmt);
+  if (!code || !checksumOk(code, type)) return;
+  const now = performance.now();
+  if (frameAt !== undefined && frameAt < r.t0) return;   // bild tagen före Start
+  if (now - r.t0 > LIMIT_MS) { finish(null); return; }
+  finish({ code, type, ms: Math.round(now - r.t0) });
+}
+function finish(hit) {
+  const r = run;
+  if (!r) return;
+  clearTimeout(r.timer);
+  const li = r.lamp && r.lamp.info;
+  const lamp = li ? {
+    lit: li.lit, at: li.litAt, toRead: li.lit && hit ? Math.max(0, hit.ms - li.litAt) : null,
+    stable: li.stableMs, luxAfter: li.lit ? (luminance(r.s.video) || li.luxLit) : null
+  } : null;
+  G.attempts.push({
+    round: r.t.round, label: r.t.label, cfg: r.t.cfg,
+    code: hit ? hit.code : '', type: hit ? hit.type : '', ms: hit ? hit.ms : null, lux: r.lux,
+    engine: r.s.engine, size: r.s.video.videoWidth + '×' + r.s.video.videoHeight, extra: r.extra, lamp, lampFailed: !!(li && li.failed && !li.lit)
+  });
+  dropCamera();
+  save();
+  if (hit) { $('scanBox').classList.add('hit'); if (navigator.vibrate) navigator.vibrate(80); }
+  else $('cameraBox').classList.add('miss');
+  texts($('gProgress').textContent, hit ? '✓ Läst' : 'Ingen läsning', hit ? '' : '8 sekunder gick utan läsning. Det räknas som miss, vi går vidare.');
+  button('…', null, true);
+  $('gRedo').hidden = true;
+  pause = setTimeout(() => { $('scanBox').classList.remove('hit'); next(); }, 1200);
+}
+function guidedVisibility() {
+  if (document.hidden) { dropCamera(); return; }
+  // Ett avbrutet försök görs om från början, det räknas inte som miss.
+  if (screen === 'try') next();
+  else if (screen === 'round') showRound();
+  else if (screen === 'prep' && $('gMain').textContent !== 'Öppna kameran') { if (G.lensId) prepCamera(); else prepOpen(); }
+}
+
+/* ===== Resultat ===== */
+const codeKey = a => /^(EAN13|UPCA)$/.test(norm(a.type)) ? a.code.replace(/^0(\d{12})$/, '$1') : a.code;
+function judged() {
+  const key = {}, count = {};
+  for (const a of G.attempts) if (a.code && !a.lampFailed) {
+    const c = count[a.label] || (count[a.label] = new Map());
+    c.set(codeKey(a), (c.get(codeKey(a)) || 0) + 1);
+  }
+  for (const label in count) key[label] = [...count[label]].reduce((best, e) => e[1] > best[1] ? e : best)[0];
+  return G.attempts.map(a => {
+    let result = 'miss';
+    if (a.lampFailed) result = 'lampfel';
+    else if (a.code) {
+      result = key[a.label] === codeKey(a) ? 'träff' : 'annan kod';
+    }
+    return Object.assign({ result }, a);
+  });
+}
+function median(list) {
+  if (!list.length) return null;
+  const t = list.slice().sort((a, b) => a - b), m = t.length >> 1;
+  return t.length % 2 ? t[m] : Math.round((t[m - 1] + t[m]) / 2);
+}
+const sec = ms => ms === null ? '–' : (ms / 1000).toFixed(2).replace('.', ',') + ' s';
+function stats(all, round) {
+  const ids = round === 0 ? ['A', 'Bbas', 'Btrim'] : ['A', 'Bbas', 'Btrim', 'Bauto'];
+  return ids.map(id => {
+    const l = all.filter(a => a.round === round && a.cfg === id && a.result !== 'lampfel');
+    const lux = l.map(a => a.lux).filter(v => v !== null);
+    return {
+      id, name: CFG[id].name, n: l.length,
+      hits: l.filter(a => a.result === 'träff').length,
+      miss: l.filter(a => a.result === 'miss').length,
+      other: l.filter(a => a.result === 'annan kod').length,
+      ms: median(l.filter(a => a.result === 'träff').map(a => a.ms)),
+      lux: lux.length ? Math.round(lux.reduce((x, y) => x + y, 0) / lux.length) : null
+    };
+  });
+}
+/* Skillnad på en träff av fyra räknas som lika. */
+function verdict(rows) {
+  const r = rows.filter(x => x.n === LABELS);
+  if (r.length < 2) return 'för få försök för att jämföra';
+  const best = Math.max(...r.map(x => x.hits)), worst = Math.min(...r.map(x => x.hits));
+  const a = r.find(x => x.id === 'A');
+  if (best - worst <= 1) return best === 0 ? 'ingen läste något' : 'lika (' + (best === worst ? best : worst + '–' + best) + ' av ' + LABELS + ' träffar)';
+  const top = r.filter(x => x.hits === best).map(x => x.name).join(' och ');
+  if (a && best - a.hits <= 1) return (a.hits === best ? top : 'dagens läsare (' + a.hits + ') och ' + top + ' (' + best + ')') + ' låg i topp av ' + LABELS;
+  return top + ' läste flest, ' + best + ' av ' + LABELS + (a ? ' mot dagens ' + a.hits : '');
+}
+function sentence(all) {
+  const done = !G.aborted && G.attempts.length >= plan().length;
+  let text = 'Bra ljus: ' + verdict(stats(all, 0)) + '. Dåligt ljus: ' + verdict(stats(all, 1)) + '. Fyra etiketter är få, så se det som en fingervisning.';
+  const [a, b] = G.roundLux;
+  if (a !== null && b !== null && b >= a * DARK_RATIO) text += ' Obs: omgång 2 var inte märkbart mörkare än omgång 1 (' + b + ' mot ' + a + ').';
+  if (!done) text = 'Provet är inte färdigt (' + G.attempts.length + ' av ' + plan().length + ' försök). ' + text;
+  return text;
+}
+function showResults() {
+  dropCamera();
+  view('result');
+  const all = judged();
+  $('gSentence').textContent = sentence(all);
+  const box = $('gTables');
+  box.textContent = '';
+  const cell = (tr, tag, v) => { const c = document.createElement(tag); c.textContent = v; tr.append(c); };
+  for (const round of [0, 1]) {
+    const h = document.createElement('h2');
+    h.textContent = ROUNDS[round] + (G.roundLux[round] === null ? '' : ' (ljus vid start ' + G.roundLux[round] + ')');
+    const table = document.createElement('table');
+    const head = table.insertRow();
+    ['Upplägg', 'Träffar', 'Mediantid', 'Missar', 'Annan kod', 'Ljus'].forEach(v => cell(head, 'th', v));
+    for (const r of stats(all, round)) {
+      const tr = table.insertRow();
+      const skipped = r.id === 'Bauto' && !G.torch;
+      const values = skipped ? [r.name, 'lampa stöds inte'] : [r.name, r.n ? r.hits + ' av ' + r.n : '–', sec(r.ms), r.n ? r.miss : '–', r.n ? r.other : '–', r.lux === null ? '–' : r.lux];
+      values.forEach(v => cell(tr, 'td', v));
+      if (skipped) tr.lastChild.colSpan = 5;
+    }
+    box.append(h, table);
+    if (round === 1) { const p = document.createElement('p'); p.textContent = lampSummary(all); box.append(p); }
+  }
+  const failed = all.filter(a => a.result === 'lampfel').length;
+  if (failed) { const p = document.createElement('p'); p.textContent = 'Lampan gick inte att tända vid ' + failed + ' försök; de räknas inte.'; box.append(p); }
+  $('gRaw').hidden = true;
+  $('gRedoLast').hidden = !G.attempts.length || G.aborted;
+}
+function lampSummary(all) {
+  if (!G.torch) return NO_TORCH + '. Autolampan provades inte.';
+  const l = all.filter(a => a.cfg === 'Bauto' && a.lamp);
+  if (!l.length) return 'Autolampan har inte provats än.';
+  const lit = l.filter(a => a.lamp.lit);
+  if (!lit.length) return 'Autolampan tändes inte i något av ' + l.length + ' försök (den tänds under ljusvärde ' + LAMP_LUX + ' efter ' + LAMP_WAIT_MS + ' ms utan läsning).';
+  const after = median(lit.map(a => a.lamp.toRead).filter(v => v !== null));
+  return 'Autolampan tändes i ' + lit.length + ' av ' + l.length + ' försök, efter ' + sec(median(lit.map(a => a.lamp.at))) + (after === null ? '.' : '. Tänd lampa till läsning: ' + sec(after) + '.');
+}
+const lampText = a => !a.lamp ? '' : !a.lamp.lit ? 'lampan tändes inte' : 'lampan tänd efter ' + a.lamp.at + ' ms, tänd till läsning ' + (a.lamp.toRead === null ? '–' : a.lamp.toRead + ' ms') +
+  ', exponering stabil ' + (a.lamp.stable === null ? '–' : 'efter ' + a.lamp.stable + ' ms') + ', ljus med lampa ' + a.lamp.luxAfter;
+function rawText() {
+  const all = judged();
+  const lines = ['SKANNERPROV, guidat', 'Start: ' + G.started, 'Kopierat: ' + new Date().toISOString(), sentence(all), '',
+    'Användaragent: ' + navigator.userAgent, 'Lins: ' + (G.lensLabel || 'okänd'), 'Ny läsare: ' + G.engine,
+    'Förmågor (getCapabilities): ' + JSON.stringify(G.caps), 'Lampa: ' + (G.torch ? 'stöds' : NO_TORCH), lampSummary(all),
+    'Autolampa: tröskel ' + LAMP_LUX + ', väntan ' + LAMP_WAIT_MS + ' ms. Kolumnen ljus är värdet vid Start (före lampan).',
+    'Försök gjorda om medan läsningen pågick: ' + (G.retries || 0) + '. Facit per etikett: vanligaste lästa värdet.',
+    'Krav på två lika läsningar: av (alla upplägg). Tidsgräns: ' + LIMIT_MS + ' ms.',
+    'Ljus vid omgångsstart: bra ' + G.roundLux[0] + ', dåligt ' + G.roundLux[1], '', 'Kamerainställningar (getSettings, senaste per upplägg):'];
+  for (const id of Object.keys(G.settings)) lines.push('  ' + CFG[id].name + ': ' + JSON.stringify(G.settings[id]));
+  lines.push('', 'Sammanfattning (omgång; upplägg; träffar/försök; mediantid ms; missar; annan kod; ljus):');
+  for (const round of [0, 1]) for (const r of stats(all, round)) lines.push('  ' + [ROUNDS[round], r.name, r.hits + '/' + r.n, r.ms, r.miss, r.other, r.lux].join('; '));
+  lines.push('', 'Försök (nr; omgång; etikett; upplägg; utfall; ms; värde; kodtyp; motor; ljus; bild; extra):');
+  all.forEach((a, i) => lines.push('  ' + [i + 1, ROUNDS[a.round], a.label, CFG[a.cfg].name, a.result, a.ms === null ? '' : a.ms, a.code, a.type, a.engine, a.lux, a.size, [a.extra, lampText(a)].filter(Boolean).join(', ')].join('; ')));
+  return lines.join('\n');
+}
+
+/* ===== Knappar ===== */
+$('gBegin').onclick = begin;
+$('gAbort').onclick = () => {
+  const some = G.attempts.length > 0;
+  if (!confirm(some ? 'Avbryta provet? Det du hunnit göra visas som resultat.' : 'Avbryta provet?')) { if (screen === 'try') next(); return; }   // tiden gick medan frågan stod framme
+  dropCamera();
+  showError('');
+  if (some) { G.aborted = true; save(); showResults(); } else { forget(); view(''); }
+};
+$('gRedoLast').onclick = () => { G.attempts.pop(); save(); next(); };
+$('gCopy').onclick = async () => {
+  const b = $('gCopy'), text = rawText();
+  try { await navigator.clipboard.writeText(text); b.textContent = 'Kopierat ✓'; }
+  catch (e) { const t = $('gRaw'); t.value = text; t.hidden = false; t.focus(); t.setSelectionRange(0, text.length); b.textContent = 'Markera och kopiera texten nedan'; }
+  setTimeout(() => { b.textContent = 'Kopiera resultatet'; }, 2500);
+};
+$('gAgain').onclick = () => { if (confirm('Börja ett nytt prov? Det här resultatet försvinner.')) begin(); };
+$('gExit').onclick = () => { view(''); offerResume(); };
+function offerResume() {
+  const saved = load();
+  if (!saved || !saved.attempts) return;
+  G = saved;
+  const done = G.aborted || G.attempts.length >= plan().length;
+  if (!done && !G.locked) return;
+  $('gResume').hidden = false;
+  $('gResumeText').textContent = done ? 'Det finns ett resultat från ett tidigare prov.' : 'Det finns ett påbörjat prov: ' + G.attempts.length + ' av ' + plan().length + ' försök gjorda.';
+  $('gResumeBtn').textContent = done ? 'Visa resultatet' : 'Fortsätt provet';
+  $('gResumeBtn').onclick = () => { if (done) showResults(); else { view('prep'); texts('Förberedelse', 'Fortsätt provet', 'Ha samma 4 etiketter i samma ordning som förut.'); prepOpen(); } };
+  $('gDiscardBtn').onclick = () => { forget(); $('gResume').hidden = true; };
+}
+offerResume();
 </script>
 </body>
 </html>

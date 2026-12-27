@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Skannerprov: två läsare</title>
+<!-- Fristående provsida. Ingen service worker, inget GAS, inget ark, ingen data lämnar telefonen.
+     Samma script-tagg som appen: utan crossorigin/integrity, så att appens cachade kopia går att använda. -->
+<script src="https://unpkg.com/@zxing/library@0.20.0"></script>
+<style>
+  :root { --accent:#1f5e69; --bg:#f4f5f5; --card:#fff; --text:#16201f; --muted:#5b6766; --line:#d5dbda; --err:#a11d1d; }
+  @media (prefers-color-scheme: dark) { :root { --accent:#5fb3c0; --bg:#101514; --card:#1a2120; --text:#eef2f1; --muted:#9fadab; --line:#2f3a39; --err:#ff8a8a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 -apple-system, Roboto, sans-serif; background:var(--bg); color:var(--text); touch-action:manipulation; -webkit-text-size-adjust:100%; }
+  main { max-width:520px; margin:0 auto; padding:12px 12px 40px; }
+  h1 { font-size:1.25rem; margin:4px 0 8px; }
+  h2 { font-size:1rem; margin:18px 0 8px; }
+  p { margin:6px 0; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+  button, select { font:inherit; min-height:46px; border-radius:10px; border:2px solid var(--accent); background:var(--card); color:var(--text); padding:8px 12px; }
+  select { width:100%; }
+  button { flex:1 1 0; font-weight:600; -webkit-tap-highlight-color:transparent; }
+  button:active { transform:scale(.95); filter:brightness(.8); }
+  button[aria-pressed="true"] { background:var(--accent); color:var(--bg); }
+  button:disabled { opacity:.45; }
+  #cameraBox { position:relative; height:33vh; height:33dvh; min-height:220px; background:#000; overflow:hidden; border-radius:10px; }
+  #cameraBox video { width:100%; height:100%; object-fit:cover; display:block; }
+  #overlay { position:absolute; inset:0; display:flex; justify-content:center; align-items:center; pointer-events:none; }
+  #scanBox { width:min(66vmin,66vh); height:min(66vmin,66vh); max-height:92%; max-width:92%; border:4px solid rgba(255,255,255,.9); border-radius:14px; box-shadow:0 0 0 9999px rgba(0,0,0,.55); }
+  #scanBox.hit { border-color:#3ddc61; box-shadow:0 0 0 9999px rgba(0,110,30,.55); }
+  #cameraBox.full #scanBox { border-style:dashed; box-shadow:none; }
+  .box { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:8px 0; }
+  label.opt { display:flex; gap:10px; align-items:center; min-height:40px; }
+  label.opt input { width:22px; height:22px; flex:none; }
+  #error { display:none; border:2px solid var(--err); color:var(--err); font-weight:600; }
+  #last { font-size:1.05rem; min-height:3.2em; overflow-wrap:anywhere; }
+  input[type=range] { width:100%; height:40px; }
+  ol { list-style:none; padding:0; margin:0; }
+  li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 10px; margin:6px 0; overflow-wrap:anywhere; }
+  li b { font-size:1.05rem; }
+  #summary { white-space:pre-line; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Skannerprov: två läsare</h1>
+  <p class="muted">Provsida. Inget sparas i inventeringen och inget skickas någonstans.</p>
+
+  <div class="row" role="group" aria-label="Läsare">
+    <button id="modeA" type="button" aria-pressed="true">A. Dagens läsare</button>
+    <button id="modeB" type="button" aria-pressed="false">B. Ny läsare</button>
+  </div>
+  <div class="box" id="engine">Motor: @zxing/library 0.20.0 (samma som appen)</div>
+
+  <div id="cameraBox"><div id="videoHost"></div><div id="overlay"><div id="scanBox"></div></div></div>
+  <div class="row">
+    <button id="startBtn" type="button">Starta kameran</button>
+    <button id="restartBtn" type="button" disabled>Ny mätning</button>
+  </div>
+  <div class="box muted" id="camInfo">Kameran är avstängd.</div>
+  <div class="box" id="error" role="alert"></div>
+  <div class="box" id="last" aria-live="polite">Ingen läsning än.</div>
+
+  <label class="muted" for="lens">Kamera (lins)</label>
+  <select id="lens"><option value="">Som läsaren själv väljer</option></select>
+
+  <div class="box" id="trim" hidden>
+    <b>Kameratrim (bara läsare B)</b>
+    <label class="opt"><input type="checkbox" id="optRes" checked>Hög upplösning (1920×1080)</label>
+    <label class="opt"><input type="checkbox" id="optFocus" checked><span>Kontinuerlig fokus <span class="muted" id="focusState"></span></span></label>
+    <label class="opt"><input type="checkbox" id="optFull" checked>Läs av i hela bilden (av = bara i rutan)</label>
+    <label class="muted" for="zoom">Zoom <span id="zoomState">(starta kameran för att se om den finns)</span></label>
+    <input type="range" id="zoom" disabled>
+    <div class="row"><button id="torchBtn" type="button" aria-pressed="false" disabled>Lampa</button></div>
+  </div>
+
+  <p class="muted">Vill du jämföra bara själva läsarna: välj samma lins i A och B och stäng av "Hög upplösning" och "Läs av i hela bilden" i B.</p>
+
+  <label class="opt"><input type="checkbox" id="optTwice"><span>Kräv två lika läsningar av streckkoder (appen gör så för koder den inte känner till)</span></label>
+
+  <h2>Logg</h2>
+  <div class="box" id="summary">Inga läsningar.</div>
+  <div class="row">
+    <button id="copyBtn" type="button">Kopiera loggen</button>
+    <button id="clearBtn" type="button">Töm loggen</button>
+  </div>
+  <ol id="log"></ol>
+</main>
+
+<script>
+'use strict';
+const WASM_VERSION = '3.1.9';
+const WASM_BASE = 'https://cdn.jsdelivr.net/npm/zxing-wasm@' + WASM_VERSION + '/dist/';
+const $ = id => document.getElementById(id);
+
+let mode = 'A';
+let session = null;      // pågående kamerakörning
+let lastCamera = null;   // som appen: väljs vid första starten och behålls
+let engineB = null;      // { name, why, detect(canvas) }
+const log = [];
+const seen = new Map();  // värde -> senast sett (samma kod räknas igen efter 2 s ur bild)
+
+/* ===== Fel i klartext ===== */
+function showError(msg) { const e = $('error'); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
+function cameraError(err) {
+  const n = err && err.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Kameran nekades. Tillåt kameran för sidan (på iPhone: "aA" eller pusselikonen i adressfältet, Webbplatsinställningar) och tryck Starta igen.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Ingen passande kamera hittades (' + n + '). Välj en annan lins eller stäng av trimmet.';
+  if (n === 'NotReadableError') return 'Kameran används av något annat. Stäng andra appar och försök igen.';
+  return 'Fel med kameran: ' + ((err && (err.name + ' ' + err.message)) || err);
+}
+window.addEventListener('error', e => { if (e.message) showError('Fel på sidan: ' + e.message); });
+window.addEventListener('unhandledrejection', e => showError('Fel på sidan: ' + ((e.reason && e.reason.message) || e.reason)));
+
+/* ===== Kontrollsiffror, samma regel för båda läsarna ===== */
+const norm = f => String(f == null ? '' : f).toUpperCase().replace(/[^A-Z0-9]/g, '');
+function formatName(fmt) {
+  if (typeof fmt === 'number' && window.ZXing) return ZXing.BarcodeFormat[fmt] || String(fmt);
+  return String(fmt || 'okänd');
+}
+function checksumOk(code, fmt) {
+  const len = { EAN13: 13, UPCA: 12, EAN8: 8 }[norm(fmt)];
+  if (!len) return true;
+  if (!new RegExp('^\\d{' + len + '}$').test(code)) return false;
+  let sum = 0;
+  for (let i = 0; i < len - 1; i++) sum += Number(code[i]) * ((len - 1 - i) % 2 === 1 ? 3 : 1);
+  return (10 - (sum % 10)) % 10 === Number(code[len - 1]);
+}
+const MATRIX = ['QRCODE', 'DATAMATRIX', 'AZTEC', 'PDF417'];
+let consensus = { code: null, ts: 0 };
+function passesTwice(code) {
+  const now = Date.now();
+  if (consensus.code === code && now - consensus.ts < 3000) { consensus = { code: null, ts: 0 }; return true; }
+  consensus = { code, ts: now };
+  return false;
+}
+
+/* ===== En läsning ===== */
+function onRead(s, text, fmt) {
+  if (s !== session || !s.t0) return;
+  const code = String(text || '').trim();
+  const type = formatName(fmt);
+  if (!code || !checksumOk(code, type)) return;
+  const now = performance.now();
+  const prev = seen.get(code);
+  if (prev !== undefined && now - prev < 2000) { seen.set(code, now); return; }
+  if ($('optTwice').checked && !MATRIX.includes(norm(type)) && !passesTwice(code)) return;
+  seen.set(code, now);
+  const track = s.video.srcObject && s.video.srcObject.getVideoTracks()[0];
+  s.label = (track && track.label) || s.label || 'okänd kamera';
+  const entry = {
+    mode: s.mode, engine: s.engine, code, type,
+    ms: Math.round(now - s.last), from: s.hits ? 'förra läsningen' : s.origin,
+    camera: s.label, size: s.video.videoWidth + '×' + s.video.videoHeight, trim: s.trim()
+  };
+  s.last = now; s.hits++;
+  log.unshift(entry);
+  renderLog();
+  $('last').textContent = '✓ ' + entry.code + ' (' + entry.type + ') efter ' + entry.ms + ' ms';
+  $('scanBox').classList.add('hit');
+  setTimeout(() => $('scanBox').classList.remove('hit'), 350);
+  if (navigator.vibrate) navigator.vibrate(60);
+}
+
+function line(e) { return e.mode + ' | ' + e.code + ' | ' + e.type + ' | ' + e.ms + ' ms från ' + e.from + ' | ' + e.engine + ' | ' + e.size + ' | ' + e.camera + (e.trim ? ' | ' + e.trim : ''); }
+function renderLog() {
+  const ol = $('log');
+  ol.textContent = '';
+  for (const e of log) {
+    const li = document.createElement('li');
+    const b = document.createElement('b');
+    b.textContent = e.mode + ' · ' + e.ms + ' ms · ' + e.code;
+    const d = document.createElement('div');
+    d.className = 'muted';
+    d.textContent = e.type + ' · från ' + e.from + ' · ' + e.engine + ' · ' + e.size + ' · ' + e.camera + (e.trim ? ' · ' + e.trim : '');
+    li.append(b, d);
+    ol.append(li);
+  }
+  const median = list => {
+    const t = list.map(e => e.ms).sort((a, b) => a - b);
+    const mid = t.length % 2 ? t[(t.length - 1) / 2] : Math.round((t[t.length / 2 - 1] + t[t.length / 2]) / 2);
+    return t.length + ' st, mittvärde ' + mid + ' ms';
+  };
+  const parts = [];
+  for (const m of ['A', 'B']) {
+    const all = log.filter(e => e.mode === m);
+    const first = all.filter(e => e.from !== 'förra läsningen');
+    const next = all.filter(e => e.from === 'förra läsningen');
+    if (first.length) parts.push(m + ', första träffen (från start eller nollställning): ' + median(first));
+    if (next.length) parts.push(m + ', nästa kod (från förra läsningen, handrörelsen inräknad): ' + median(next));
+  }
+  $('summary').textContent = parts.join('\n') || 'Inga läsningar.';
+}
+
+/* ===== Geometri: rutan i videons pixlar (object-fit: cover) ===== */
+function boxInVideo(video) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const c = video.getBoundingClientRect(), r = $('scanBox').getBoundingClientRect();
+  const k = Math.max(c.width / vw, c.height / vh);
+  const offX = c.left + (c.width - vw * k) / 2, offY = c.top + (c.height - vh * k) / 2;
+  const x = Math.max(0, (r.left - offX) / k), y = Math.max(0, (r.top - offY) / k);
+  return { x, y, w: Math.min(vw - x, r.width / k), h: Math.min(vh - y, r.height / k) };
+}
+
+/* ===== Läge A: appens kod (app.js v165) ===== */
+function pickBackCameras(cams) {
+  const back = (cams || []).filter(d => !/front|user/i.test(d.label || '') && (/back|rear|environment|bak/i.test(d.label || '') || cams.length === 1));
+  const list = back.length ? back : (cams || []);
+  return list.slice().sort((a, b) => {
+    const score = d => { const l = (d.label || '').toLowerCase(); if (/ultra\s*wide|ultrawide/i.test(l)) return 0; if (/telephoto/i.test(l)) return 2; return 1; };
+    return score(a) - score(b);
+  });
+}
+// Helbildsläsningen godtas bara inom rutan och om koden är tillräckligt stor (som appen).
+function insideBox(video, pts) {
+  if (!pts.length) return true;
+  const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
+  const c = video.getBoundingClientRect(), k = Math.max(c.width / vw, c.height / vh);
+  const offX = c.left + (c.width - vw * k) / 2, offY = c.top + (c.height - vh * k) / 2;
+  const X = pts.map(p => offX + p.x * k), Y = pts.map(p => offY + p.y * k);
+  const r = $('scanBox').getBoundingClientRect(), inset = 8;
+  if (!X.every(x => x >= r.left + inset && x <= r.right - inset) || !Y.every(y => y >= r.top + inset && y <= r.bottom - inset)) return false;
+  const bw = Math.max(...X) - Math.min(...X), bh = Math.max(...Y) - Math.min(...Y);
+  return Math.max(bw, bh) >= Math.max(r.width * 0.12, r.height * 0.12);
+}
+// Appens extra avläsning: mittdelen 70 % × 50 %, sju vinklar, 150 ms paus.
+function startCropDecode(s) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const rotations = [0, 15, 30, 45, 60, 75, 90];
+  (function tick() {
+    if (s !== session) return;
+    const v = s.video, vw = v.videoWidth, vh = v.videoHeight;
+    if (vw && vh) {
+      const cropW = Math.floor(vw * 0.7), cropH = Math.floor(vh * 0.5);
+      const cropX = Math.floor((vw - cropW) / 2), cropY = Math.floor((vh - cropH) / 2);
+      const diag = Math.ceil(Math.sqrt(cropW * cropW + cropH * cropH));
+      if (canvas.width !== diag) canvas.width = diag;
+      if (canvas.height !== diag) canvas.height = diag;
+      let result = null;
+      for (const deg of rotations) {
+        try {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, diag, diag);
+          ctx.save();
+          ctx.translate(diag / 2, diag / 2);
+          if (deg) ctx.rotate(deg * Math.PI / 180);
+          ctx.drawImage(v, cropX, cropY, cropW, cropH, -cropW / 2, -cropH / 2, cropW, cropH);
+          ctx.restore();
+          result = decodeCanvasA(s.reader, canvas);
+          if (result) break;
+        } catch (e) { /* ingen kod i bilden */ }
+      }
+      if (result) onRead(s, result.getText(), result.getBarcodeFormat());
+    }
+    setTimeout(tick, 150);
+  })();
+}
+function decodeCanvasA(reader, canvas) {
+  const lum = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+  return reader.decodeBitmap(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(lum)));
+}
+
+async function startA(s) {
+  if (!window.ZXing) throw new Error('Biblioteket @zxing/library kunde inte laddas. Kontrollera nätet och ladda om sidan.');
+  s.engine = '@zxing/library 0.20.0';
+  s.trim = () => '';
+  s.reader = new ZXing.BrowserMultiFormatReader(undefined);
+  const cams = await s.reader.listVideoInputDevices();
+  if (s !== session) return;
+  const cam = pickedCamera() || lastCamera || pickBackCameras(cams)[0] || cams[0];
+  if (!cam) throw new Error('Ingen kamera hittades.');
+  if (!pickedCamera()) lastCamera = cam;
+  // Samma kamerakrav som decodeFromVideoDevice; strömmen hämtas här så att den alltid går att stänga.
+  const stream = await navigator.mediaDevices.getUserMedia({ video: cam.deviceId ? { deviceId: { exact: cam.deviceId } } : { facingMode: 'environment' } });
+  if (s !== session) { stream.getTracks().forEach(t => t.stop()); return; }
+  s.stream = stream;
+  await s.reader.decodeFromStream(stream, s.video, res => {
+    if (!res || !res.resultPoints || !insideBox(s.video, res.resultPoints)) return;
+    onRead(s, res.text, res.getBarcodeFormat());
+  });
+  if (s !== session) { release(s); return; }
+  startCropDecode(s);
+  setTimeout(() => {
+    const track = s === session && s.stream && s.stream.getVideoTracks()[0];
+    if (track && track.applyConstraints) track.applyConstraints({ advanced: [{ pointsOfInterest: [{ x: 0.5, y: 0.5 }], focusMode: 'continuous' }] }).catch(() => {});
+  }, 800);
+}
+
+/* ===== Läge B: BarcodeDetector, annars zxing-wasm ===== */
+// integrity: provsidan delar lagring med appen, så tredjepartsfilerna är låsta till kontrollsumma.
+function loadScript(src, integrity) {
+  return new Promise((ok, fail) => {
+    const el = document.createElement('script');
+    if (integrity) { el.integrity = integrity; el.crossOrigin = 'anonymous'; }
+    el.src = src;
+    el.onload = ok;
+    el.onerror = () => { el.remove(); fail(new Error('Kunde inte ladda ' + src)); };
+    document.head.append(el);
+  });
+}
+// En egen liten QR-kod, för att se att den inbyggda läsaren faktiskt läser något.
+function probeCanvas() {
+  const m = new ZXing.QRCodeWriter().encode('PROV', ZXing.BarcodeFormat.QR_CODE, 200, 200, new Map());
+  const c = document.createElement('canvas');
+  c.width = m.getWidth(); c.height = m.getHeight();
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#000';
+  for (let i = 0; i < c.width; i++) for (let j = 0; j < c.height; j++) if (m.get(i, j)) x.fillRect(i, j, 1, 1);
+  return c;
+}
+async function nativeEngine() {
+  if (!('BarcodeDetector' in window)) return { fail: 'BarcodeDetector finns inte i den här webbläsaren' };
+  try {
+    const formats = await BarcodeDetector.getSupportedFormats();
+    if (!formats.includes('qr_code') || !formats.includes('code_128')) return { fail: 'BarcodeDetector saknar QR eller Code 128' };
+    const det = new BarcodeDetector({ formats });
+    const found = await det.detect(probeCanvas());
+    if (!found.length || found[0].rawValue !== 'PROV') return { fail: 'BarcodeDetector finns men klarade inte provbilden' };
+    return {
+      name: 'BarcodeDetector (inbyggd i webbläsaren)', why: '',
+      detect: async canvas => (await det.detect(canvas)).map(r => ({ text: r.rawValue, format: r.format }))
+    };
+  } catch (e) { return { fail: 'BarcodeDetector gav fel: ' + e.message }; }
+}
+async function wasmEngine(why) {
+  if (!window.ZXingWASM) await loadScript(WASM_BASE + 'iife/reader/index.js', 'sha384-4bgR7L4gLLFj4JAqkIitb1UdvY6YljSWi2e40joYsNNWINRFTKQuWvMBMVIeFOgh');
+  const res = await fetch(WASM_BASE + 'reader/zxing_reader.wasm', { integrity: 'sha384-e1dVFHrX4R8BrSuqYyKC65taezRJ6znlrUR+y30+08/evqUQM6lF441rMNJmrBbu' });
+  if (!res.ok) throw new Error('kunde inte hämta avkodaren (' + res.status + ')');
+  await ZXingWASM.prepareZXingModule({
+    overrides: { wasmBinary: await res.arrayBuffer() },
+    fireImmediately: true
+  });
+  const ctxOf = canvas => canvas.getContext('2d', { willReadFrequently: true });
+  return {
+    name: 'zxing-wasm ' + WASM_VERSION, why,
+    detect: async canvas => {
+      const image = ctxOf(canvas).getImageData(0, 0, canvas.width, canvas.height);
+      const found = await ZXingWASM.readBarcodes(image, { tryHarder: true, tryRotate: true, tryDownscale: true, maxNumberOfSymbols: 1 });
+      return found.filter(r => r.isValid).map(r => ({ text: r.text, format: r.format }));
+    }
+  };
+}
+async function getEngineB() {
+  if (engineB) return engineB;
+  $('engine').textContent = 'Motor: laddar…';
+  const native = await nativeEngine();
+  engineB = native.fail ? await wasmEngine(native.fail) : native;
+  return engineB;
+}
+function showEngine() {
+  if (mode === 'A') $('engine').textContent = 'Motor: @zxing/library 0.20.0 (samma som appen)';
+  else if (engineB) $('engine').textContent = 'Motor: ' + engineB.name + (engineB.why ? '. Skäl: ' + engineB.why + '.' : '');
+  else $('engine').textContent = 'Motor: väljs när kameran startar';
+}
+
+async function startB(s) {
+  const engine = await getEngineB();
+  if (s !== session) return;
+  s.engine = engine.name;
+  showEngine();
+  const video = { };
+  const picked = pickedCamera();
+  if (picked) video.deviceId = { exact: picked.deviceId };
+  else video.facingMode = { ideal: 'environment' };
+  const hires = $('optRes').checked;
+  if (hires) { video.width = { ideal: 1920 }; video.height = { ideal: 1080 }; }
+  const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  if (s !== session) { stream.getTracks().forEach(t => t.stop()); return; }
+  s.stream = stream;
+  s.video.srcObject = stream;
+  await s.video.play();
+  if (s !== session) return;
+  const track = stream.getVideoTracks()[0];
+  setupTrim(s, track);
+  s.trim = () => [hires ? 'hög upplösning begärd' : 'standardupplösning', s.focus ? 'kontinuerlig fokus' : '',
+    s.zoom ? 'zoom ' + s.zoom : '', s.torch ? 'lampa' : '', $('optFull').checked ? 'hela bilden' : 'bara rutan'].filter(Boolean).join(', ');
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let fails = 0;
+  (async function tick() {
+    if (s !== session) return;
+    const v = s.video;
+    if (v.videoWidth && v.videoHeight) {
+      try {
+        const a = $('optFull').checked ? { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight } : boxInVideo(v);
+        const w = Math.round(a.w), h = Math.round(a.h);
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        ctx.drawImage(v, a.x, a.y, a.w, a.h, 0, 0, w, h);
+        const found = await engine.detect(canvas);
+        fails = 0;
+        for (const r of found.slice(0, 1)) onRead(s, r.text, r.format);
+      } catch (e) {
+        if (++fails === 5 && s === session) showError('Läsaren ger fel: ' + e.message);
+      }
+    }
+    setTimeout(tick, 30);
+  })();
+}
+
+function setupTrim(s, track) {
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  const apply = set => track.applyConstraints({ advanced: [set] }).then(() => true, e => { showError('Kameran tog inte emot inställningen: ' + e.message); return false; });
+
+  const canFocus = !!(caps.focusMode && caps.focusMode.includes('continuous'));
+  $('focusState').textContent = canFocus ? '' : '(kameran erbjuder inte valet)';
+  $('optFocus').disabled = !canFocus;
+  if (canFocus) {
+    const set = async () => { const on = $('optFocus').checked; const mode2 = on ? 'continuous' : (caps.focusMode.includes('manual') ? 'manual' : null); if (mode2 && await apply({ focusMode: mode2 })) s.focus = on; };
+    $('optFocus').onchange = set;
+    if ($('optFocus').checked) set();
+  }
+
+  const z = $('zoom');
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    z.min = caps.zoom.min; z.max = caps.zoom.max; z.step = caps.zoom.step || 0.1;
+    z.value = (track.getSettings().zoom) || caps.zoom.min;
+    z.disabled = false;
+    $('zoomState').textContent = z.value + '×';
+    z.oninput = () => { $('zoomState').textContent = z.value + '×'; s.zoom = Number(z.value); apply({ zoom: Number(z.value) }); };
+  } else $('zoomState').textContent = '(kameran erbjuder inte zoom)';
+
+  const torch = $('torchBtn');
+  if (caps.torch) {
+    torch.disabled = false;
+    torch.textContent = 'Lampa: av';
+    torch.onclick = async () => {
+      const on = !s.torch;
+      torch.textContent = on ? 'Tänder…' : 'Släcker…';
+      if (await apply({ torch: on })) s.torch = on;
+      torch.textContent = 'Lampa: ' + (s.torch ? 'på' : 'av');
+      torch.setAttribute('aria-pressed', String(!!s.torch));
+    };
+  } else torch.textContent = 'Lampa (finns inte på den här kameran)';
+}
+
+/* ===== Start och stopp ===== */
+function pickedCamera() {
+  const id = $('lens').value;
+  return id ? { deviceId: id } : null;
+}
+async function fillLenses() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+    if (!cams.length) return;
+    const sel = $('lens'), keep = sel.value;
+    sel.length = 1;
+    cams.forEach((c, i) => sel.add(new Option(c.label || 'Kamera ' + (i + 1), c.deviceId)));
+    sel.value = cams.some(c => c.deviceId === keep) ? keep : '';
+  } catch (e) { /* listan är bara ett tillval */ }
+}
+function release(s) {
+  try { if (s.reader) s.reader.reset(); } catch (e) {}
+  const stream = s.stream || (s.video && s.video.srcObject);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (s.video) s.video.srcObject = null;
+}
+function stop() {
+  const s = session;
+  session = null;
+  if (s) release(s);
+  $('startBtn').textContent = 'Starta kameran';
+  $('startBtn').setAttribute('aria-pressed', 'false');
+  $('restartBtn').disabled = true;
+  $('camInfo').textContent = 'Kameran är avstängd.';
+  $('zoom').disabled = true;
+  $('torchBtn').disabled = true;
+  $('torchBtn').textContent = 'Lampa';
+  $('torchBtn').setAttribute('aria-pressed', 'false');
+  showEngine();
+}
+async function start() {
+  stop();
+  showError('');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { showError('Webbläsaren ger ingen kameraåtkomst. Öppna sidan i Safari eller Chrome via https.'); return; }
+  const video = document.createElement('video');
+  video.autoplay = true; video.muted = true; video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  $('videoHost').replaceWith(Object.assign(document.createElement('div'), { id: 'videoHost' }));
+  $('videoHost').style.height = '100%';
+  $('videoHost').append(video);
+  const s = session = { mode, video, stream: null, reader: null, engine: '', trim: () => '', t0: 0, last: 0, hits: 0, label: '', origin: 'kamerastart' };
+  seen.clear();
+  consensus = { code: null, ts: 0 };
+  $('startBtn').textContent = 'Startar…';
+  $('startBtn').setAttribute('aria-pressed', 'true');
+  video.addEventListener('playing', () => {
+    if (s !== session || s.t0) return;
+    s.t0 = s.last = performance.now();
+    $('startBtn').textContent = 'Stoppa kameran';
+    $('restartBtn').disabled = false;
+    setTimeout(() => {
+      if (s !== session) return;
+      const track = video.srcObject && video.srcObject.getVideoTracks()[0];
+      s.label = (track && track.label) || 'okänd kamera';
+      $('camInfo').textContent = 'Kamera: ' + s.label + ', ' + video.videoWidth + '×' + video.videoHeight;
+      fillLenses();
+    }, 0);
+  });
+  try {
+    await (s.mode === 'A' ? startA(s) : startB(s));
+  } catch (e) {
+    if (s !== session) return;
+    stop();
+    showError(e && /Error$/.test(e.name) && e.name !== 'Error' && e.name !== 'TypeError' ? cameraError(e) : (e.message || String(e)));
+    showEngine();
+  }
+}
+function setMode(m) {
+  if (m === mode) return;
+  const running = !!session;
+  stop();
+  mode = m;
+  $('modeA').setAttribute('aria-pressed', String(m === 'A'));
+  $('modeB').setAttribute('aria-pressed', String(m === 'B'));
+  $('trim').hidden = m !== 'B';
+  $('cameraBox').classList.toggle('full', m === 'B' && $('optFull').checked);
+  showEngine();
+  if (running) start();
+}
+
+$('modeA').onclick = () => setMode('A');
+$('modeB').onclick = () => setMode('B');
+$('startBtn').onclick = () => { if (session) stop(); else start(); };
+$('restartBtn').onclick = () => {
+  if (!session || !session.t0) return;
+  seen.clear();
+  consensus = { code: null, ts: 0 };
+  session.last = performance.now();
+  session.hits = 0;
+  session.origin = 'nollställning';
+  $('last').textContent = 'Klockan nollställd. Rikta mot koden.';
+};
+$('lens').onchange = () => { if (session) start(); };
+$('optRes').onchange = () => { if (session) start(); };
+$('optFull').onchange = () => $('cameraBox').classList.toggle('full', mode === 'B' && $('optFull').checked);
+$('clearBtn').onclick = () => { log.length = 0; seen.clear(); renderLog(); $('last').textContent = 'Loggen är tömd.'; };
+$('copyBtn').onclick = async () => {
+  const b = $('copyBtn');
+  try { await navigator.clipboard.writeText(log.slice().reverse().map(line).join('\n')); b.textContent = 'Kopierad'; }
+  catch (e) { showError('Det gick inte att kopiera: ' + e.message); b.textContent = 'Gick inte'; }
+  setTimeout(() => { b.textContent = 'Kopiera loggen'; }, 1500);
+};
+// Stäng kameran när sidan göms, så att den inte står på i bakgrunden.
+document.addEventListener('visibilitychange', () => { if (document.hidden && session) stop(); });
+</script>
+</body>
+</html>
